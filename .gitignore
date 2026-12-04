@@ -1,0 +1,23 @@
+# Vendor firmware images, OTA archives, and extracted dumps (NEVER commit)
+*.zip
+*.img
+extracted/
+audio_dump/
+ref_modules/
+
+# Local build toolchains & intermediate objects
+tools/zig/
+tools/shim_build/
+__pycache__/
+*.pyc
+*.o
+
+# Local device test/crash logs
+crash_dump.txt
+anr_*.txt
+hal_hang_dump.txt
+v*_test.txt
+*.log
+
+# Local-only notes (development log, car test sheet, first-person README)
+local/

@@ -1,0 +1,6 @@
+id=uis7870_usb_direct_hifi
+name=UIS7870 System-Wide USB Direct Hi-Fi PCM + Fixed 100% Volume
+version=1.0-r9
+versionCode=109
+author=uis7870-usb-direct-hifi
+description=System-wide bit-perfect Direct Hi-Fi PCM on external USB DACs (44.1-192 kHz, zero resampling), 32-bit USB HAL shim (lossless S32_LE promotion + on-demand navigation voice overlay), 20ms USB buffer, libalsautils xHCI fix, firmware/crash-loop guards, and fixed 100% (0 dB) USB volume.
