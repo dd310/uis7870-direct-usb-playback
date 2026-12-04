@@ -18,7 +18,7 @@ volume control. The reference device is a non-Pro SMSL PO100, an XMOS USB-to-S/P
 
 The module has been reviewed thoroughly. Release 1.0-r7 is very well tested on one setup. The 1.0-r8 changes were
 tested in the car. The 1.0-r9 changes (the rule between two mixer outputs, the 5/5 limit and the diagnostic build)
-are desk-tested only and not yet tested in the car. It is still a proof of concept, and it changes system audio on a
+are desk-tested only and not yet device-tested. It is still a proof of concept, and it changes system audio on a
 car head unit. Use it at your own risk.
 
 Only one DAC has been tested: the XMOS-based SMSL PO100, which takes 32-bit samples only. Other DACs are untested.
@@ -60,7 +60,7 @@ checks).
 
 Lower the amplifier volume first: USB output will be at full digital level.
 
-1. You need a rooted DUDU7 / DUDU7870 (UIS7870, Android 13) with Magisk. Supported firmware:
+1. You need a rooted DUDU7 or equivalent (UIS7870, Android 13) with Magisk. Supported firmware:
    `DUDU7870_2611061606_2610131140` and `DUDU7870_2611181128_2611161038`, which have identical audio libraries. On any
    other firmware the installer prints an untested-firmware warning, and if the libraries differ there, the hash
    check refuses the install. The installer accepts the stock or the already patched (1.0-r8 or 1.0-r9)
