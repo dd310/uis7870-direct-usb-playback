@@ -1,4 +1,4 @@
-# UIS7870 USB Direct Hi-Fi
+# UIS7870 USB Direct Playback
 
 A Magisk module for Unisoc UIS7870 head units (Android 13). It sends music to the USB DAC without
 resampling, at the source's own sample rate, with the digital volume fixed at 0 dB. The current release is 1.0-r9.
