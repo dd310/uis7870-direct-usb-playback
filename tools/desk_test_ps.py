@@ -28,7 +28,7 @@ print(f'  block {sys.argv[1]}: OK ({len(b)} B, 0 CR on cmds, dquotes={b.count(34
 if len(sys.argv) > 1:
     targets = sys.argv[1:]
 else:
-    targets = [os.path.join(repo_root, "README.md")]
+    targets = [os.path.join(repo_root, n) for n in ("README.md", "docs/verifying.md", "docs/building.md")]
     for cand in (
         os.path.join(repo_root, "CAR_TEST_SHEET.md"),
         os.path.join(os.path.dirname(repo_root), "CAR_TEST_SHEET.md"),
