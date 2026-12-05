@@ -50,7 +50,8 @@ Mixers fill the slots and stay until standby or until a music start finds the pr
 mixer, so prompts, not only players, use up slots. With 4 slots, three music tracks held at once (three players, or
 two players plus Android Auto's output) can leave prompts without a USB output; with 5 it takes four. The policy then
 releases the last mixer, and the next prompt opens a new one once a direct output has closed. This comes from a
-reading of the policy library and the car logs; the 5/5 limit has not been tested in the car.
+reading of the policy library and the car logs; the 5/5 limit is in effect on the device, but the case that fills it
+(four music tracks held at once) has not been tested.
 
 ## The `libalsautils.so` patch
 
@@ -230,9 +231,11 @@ app do this, with a single stream or with separate streams, not the module.
 
 With 1.0-r8 the head unit's own prompt (for example the Maps tone) was silent while Android Auto's music played,
 because two mixer outputs were writing at once. 1.0-r9 adds the mixer-to-mixer rule (see [Handover
-rules](#handover-rules)); it has not been tested in the car yet. The check: play Android Auto music, fire the head
-unit's tone, and expect the tone to be heard, no `pcm_is_ready ... busy` or `start_output_stream failed` lines, no
-StreamHAL "Operation not permitted" lines, and the player's `writeMax` around 13-19 ms.
+rules](#handover-rules)). In the car the tone is now heard over Android Auto's music, with no `pcm_is_ready ...
+busy` or `start_output_stream failed` lines and the player's `writeMax` around 13-19 ms. Short bursts of StreamHAL
+"Operation not permitted" lines still appear at each tone. They come from the stock HAL's position query
+(`get_presentation_position`), not from the shim, and are harmless as a log; whether they mark a short dropout under
+the duck is not yet known.
 
 ## Signal path
 

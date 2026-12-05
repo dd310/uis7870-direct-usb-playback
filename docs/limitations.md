@@ -14,10 +14,15 @@ its own direct output, with the handover between them (three round trips); promp
 paused; sample-rate changes with the old outputs closing; a third player with a prompt over it; standby and resume;
 and Android Auto music, switching to a direct player and back, and disconnecting the phone.
 
+The 1.0-r9 changes (the rule between two mixer outputs, the 5/5 limit and the diagnostic build) were tested in the car
+on 2026-12-04: the install over r8 and of the diagnostic build over r9; sample-rate changes, prompts over music and a
+second player; the head unit's tone over Android Auto's music, now heard; and the bit-perfect test, where all three
+test files gave their expected CRC on a direct output, with no late writes logged.
+
 Not tested: two players playing at once, switching while a prompt plays during a route, unplugging the DAC, the full
-uninstall and the recovery steps. The 1.0-r9 changes (the rule between two mixer outputs, the 5/5 limit and the
-diagnostic build) are desk-tested only and not yet tested in the car. Other DACs, other firmware, CarPlay, and
-Bluetooth audio or calls handled by the head unit are untested.
+uninstall and the recovery steps, the case that fills the 5/5 limit, and whether a gapless change of sample rate is
+bit-exact (below). Other DACs, other firmware, CarPlay, and Bluetooth audio or calls handled by the head unit are
+untested.
 
 ## Known limits
 

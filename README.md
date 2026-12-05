@@ -18,8 +18,8 @@ volume control. The reference device is a non-Pro SMSL PO100, an XMOS USB-to-S/P
 
 The module has been reviewed thoroughly. Release 1.0-r7 is very well tested on one setup. The 1.0-r8 changes were
 tested in the car. The 1.0-r9 changes (the rule between two mixer outputs, the 5/5 limit and the diagnostic build)
-are desk-tested only and not yet device-tested. It is still a proof of concept, and it changes system audio on a
-car head unit. Use it at your own risk.
+have been device-tested too, and the diagnostic build confirmed bit-perfect output for its three test files. It is
+still a proof of concept, and it changes system audio on a car head unit. Use it at your own risk.
 
 Only one DAC has been tested: the XMOS-based SMSL PO100, which takes 32-bit samples only. Other DACs are untested.
 Navigation prompts are mixed into the music only on 32-bit hardware. On other hardware playback passes through
