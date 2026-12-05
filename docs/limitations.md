@@ -35,6 +35,18 @@ prompt has a brief gap; the rest of it is mixed over the music.
 Players that send 16-bit (for example Tidal on Android 13 outside its own USB exclusive mode) still play at the
 track's native rate through the direct path. Players that send float keep full 24-bit depth.
 
+## Gapless playback across sample rates
+
+This concerns one player. When a player prepares the next track while the current one is still playing (gapless
+playback) and the next track has another sample rate, the ROM's policy sees the direct output still in use and opens
+a mixer output at the new track's rate instead (seen once in the car, with Symfonium). By the code as read, not yet
+confirmed in the car, that track then stays on the mixer for its whole length and starts late by about a quarter
+second or more, while the direct output finishes (the 250 ms rule in [how-it-works.md](how-it-works.md#handover-rules)).
+Stock Android's mixer leaves such a track unchanged only if it is the one track on that mixer, at unity volume, with
+no effect attached; this ROM also lowers music on a mixer output while a system sound plays on it. Whether the
+mixer path is bit-exact on this ROM has not been measured yet. The same track started from stop goes to the direct
+path, and switching gapless playback off in the player should avoid the case (not yet tested).
+
 ## Overlapping players
 
 The handover rules are in [how-it-works.md](how-it-works.md#handover-rules). In short: a track change to another

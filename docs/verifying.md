@@ -63,9 +63,9 @@ Read the late-write lines during plain playback with `adb logcat -d -s usb_hifi_
 
 ## Reading the diagnostic build
 
-At the first device open the shim logs `diagnostic build`, so `adb logcat -d -s usb_hifi_shim` right after boot shows
-that the diagnostic shim is the one loaded. The line is logged once, at the HAL's first load, and can rotate out of
-the buffer later; `1.0-r9-diag` in Magisk says the same.
+The shim logs `diagnostic build` once, when the audio HAL first opens the USB module, right after the line `Loaded
+stock USB Audio HAL from ...`. On the test unit it was not in the log right after boot, so do not rely on it: the
+reliable check is the version `1.0-r9-diag` shown in Magisk.
 
 On a DIRECT stream a stall of 250 ms or more counts as a pause, not as a late write, so the late-write log does not
 report it (a recording of the analog output covers it). A seek, a short pause or a track change shorter than 250 ms
