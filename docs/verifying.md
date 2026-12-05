@@ -24,8 +24,9 @@ should contain `0x2000`, `0x4000` and `0x4000000` (USB accessory, USB device, US
 ## The diagnostic build
 
 `uis7870-usb-direct-hifi-diag.zip` is a separate build for measuring, not for everyday use. It is the same module
-(version `1.0-r9-diag`, description starting "DIAGNOSTIC BUILD:") with the same shim plus two checks that log to
-logcat under the tag `usb_hifi_shim`. The normal build contains none of this code and does not depend on it.
+(version `1.0-r9-diag`, description starting "DIAGNOSTIC BUILD:") with the same shim plus two checks, on 32-bit
+(`S32_LE`) hardware only, that log to logcat under the tag `usb_hifi_shim`. Both see only the writes of the stream
+that holds the DAC. The normal build contains none of this code and does not depend on it.
 
 The bit-perfect check computes the CRC-32 of the S32 bytes the shim hands to the stock HAL's write for the owning
 stream. After at least half a second of all-zero frames, the next non-zero frame opens a window of 131072 frames; when
@@ -55,9 +56,10 @@ unit).
 
 Another CRC means the audio was resampled, changed in gain, dithered or processed on its way, without saying where. A
 matching CRC proves no resampling, gain, dither or processing up to the stock HAL's write; it does not prove delivery
-to the DAC (the late-write lines and a recording cover that). No line at all means the leading silence was not
-digital zero, was under 0.5 s at the DAC, or the window was dropped by 0.5 s of zeros. The CRC is of the S32 stream (a
-16-bit sample shifted left by 16, a 24-bit sample by 8), which the expected values already account for.
+to the DAC (the late-write lines and a recording cover that). No line at all means the DAC does not run at 32-bit,
+the stream did not hold the DAC, the leading silence was not digital zero, was under 0.5 s at the DAC, or the window
+was dropped by 0.5 s of zeros. The CRC is of the S32 stream (a 16-bit sample shifted left by 16, a 24-bit sample by
+8), which the expected values already account for.
 
 Read the late-write lines during plain playback with `adb logcat -d -s usb_hifi_shim`.
 
@@ -67,7 +69,7 @@ The shim logs `diagnostic build` once, when the audio HAL first opens the USB mo
 stock USB Audio HAL from ...`. On the test unit it was not in the log right after boot, so do not rely on it: the
 reliable check is the version `1.0-r9-diag` shown in Magisk.
 
-On a DIRECT stream a stall of 250 ms or more counts as a pause, not as a late write, so the late-write log does not
+On any stream a stall of 250 ms or more counts as a pause, not as a late write, so the late-write log does not
 report it (a recording of the analog output covers it). A seek, a short pause or a track change shorter than 250 ms
 on a DIRECT stream shows as late writes: read the lines against what was done on the player at that time.
 

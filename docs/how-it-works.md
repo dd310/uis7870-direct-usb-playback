@@ -81,8 +81,8 @@ rates. The device is opened as `S32_LE` at the requested rate, and samples are c
 through unchanged. 16-bit and 24-bit are shifted into the high bits, which is exact. Float is scaled to 32-bit
 integers, which is exact for any float derived from 16- or 24-bit audio.
 
-The stock HAL aborts when asked to open float directly, so the shim always requests 32-bit from it and reports the
-client's format back to AudioFlinger. On devices that do not use `S32_LE`, everything passes through unchanged.
+The stock HAL aborts when asked to open float directly, so the shim asks it for 32-bit in place of float and reports
+the client's format back to AudioFlinger. On devices that do not use `S32_LE`, everything passes through unchanged.
 
 ### Prompt mixing
 
@@ -117,12 +117,12 @@ app stops.
   back and forth every ~128 ms and nothing would play.
 - A second mixer output is treated like a prompt. While a mixer output owns the device (Android Auto's music output,
   or the output a previous prompt left holding it), another mixer output's sound is mixed into the owner the same way
-  a prompt is mixed over a direct stream. It takes the device only at the owner's 250 ms idle mark (or after the
-  owner's release) and then logs `MIXER preempting idle <DIRECT|MIXER> via standby() (idle_ms=N ring=N)`. Without
-  this rule two mixer outputs swapped the device every ~128 ms, and the head unit's own prompt was silent while
-  Android Auto's music played, for the whole prompt plus the 3 s standby delay (about 17-18 s). Tone first, then
-  Android Auto: while the tone's output holds the device, the Android Auto music is mixed into it at 0.70 until the
-  tone's output goes to standby.
+  a prompt is mixed over a direct stream. It takes the device only at the owner's 250 ms idle mark, logging `MIXER
+  preempting idle <DIRECT|MIXER> via standby() (idle_ms=N ring=N)`, or at once after the owner's release (no line
+  then). Without this rule two mixer outputs swapped the device every ~128 ms, and the head unit's own prompt was
+  silent while Android Auto's music played, for the whole prompt plus the 3 s standby delay (about 17-18 s). Tone
+  first, then Android Auto: while the tone's output holds the device, the Android Auto music is mixed into it at 0.70
+  until the tone's output goes to standby.
 - The ring has one source at a time (two sources at different rates would clear it on every write). A second mixer
   output sounding while the first sounds is held back and its audio is paced and discarded. It becomes the source
   once the first one's sound has ended, or, at the same rate, while the first one writes silence. Two prompts at once
@@ -131,10 +131,12 @@ app stops.
 - A DIRECT stream takes the device from another DIRECT stream by the same test: the other stream is outside its write
   call and its last write ended at least 250 ms earlier. Until then its audio is paced and discarded and its position
   keeps advancing. This holds for every DIRECT-to-DIRECT handover (a resume, a rate change within 250 ms of the old
-  output's stop). It then puts the previous holder in standby and logs `DIRECT preempting previous stream via
-  standby() (ring=N diverted=N)`: the frames waiting in the ring, and every frame the new stream has diverted since it
-  was opened. Waiting prompt sound is kept at every such handover (the holder paused, in standby or closed) if it was
-  pushed within the last 300 ms, and is mixed into the new stream.
+  output's stop). When it takes the device from a current holder (a paused DIRECT, or a mixer output when music
+  resumes), it puts that holder in standby and logs `DIRECT preempting previous stream via standby() (ring=N
+  diverted=N)`: the frames waiting in the ring, and every frame the new stream has diverted since it was opened. After
+  the holder's own standby or close it takes the device without a line. Waiting prompt sound is kept at every such
+  handover (the holder paused, in standby or closed) if it was pushed within the last 300 ms, and is mixed into the
+  new stream.
 - When the music stream goes to standby or is closed, the shim finishes the stock HAL's own close of the device
   before another stream can take it, so the next stream's open does not collide with the close.
 - A refused open of an output by the stock HAL is logged by the shim, with the flags, rate, channel mask, format and
@@ -213,7 +215,8 @@ A vendor fingerprint that differs from the one recorded at install only warns: i
 warning at the start of the module description that Magisk shows. A firmware update that changes other vendor or ODM
 files but leaves the three libraries unchanged therefore does not stop the module.
 
-A crash-loop guard increments a counter at each boot and resets it once the audio HAL has run for 30 s after boot.
+A crash-loop guard increments a counter at each boot and resets it once boot has completed (within about 90 s of the
+module's service script) and the audio HAL has then run 30 s under the same process.
 After three failed boots in a row, the module disables itself at the next boot. This covers crashes during boot only,
 not a failure at playback start. Three consecutive cold boots that lose power within about 30 s after boot completes
 can also trigger it. Reinstalling the module resets the counter.

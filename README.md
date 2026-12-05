@@ -34,8 +34,8 @@ untested. That app probes unknown USB devices when its auto-connect is on, which
 driver (from a code reading, not tested); it was disabled on the test setup.
 
 Nothing is flashed, and neither this repository nor the zip contains vendor binaries: the installer takes them from
-the device. The module mounts its files at boot and leaves nothing behind once removed, apart from the fixed-volume
-setting.
+the device. The module mounts its files at boot. Once it is uninstalled, its cleanup script removes the fixed-volume
+setting at the first boot after removal, so nothing is left behind (see [Uninstalling](#uninstalling)).
 
 ## How it works
 
@@ -78,7 +78,8 @@ Disabling the module in Magisk stops the shim and the mounts, but the fixed-volu
 
 1. Uninstall the module in Magisk.
 2. Reboot, then wait about 20 seconds after the launcher appears. The cleanup script removes the volume settings once
-   boot has completed.
+   boot has completed, and also the global settings `safe_media_volume_enabled` and `audio_safe_csd_next_warning`,
+   which early pre-releases wrote.
 3. Reboot again.
 4. Check from PowerShell:
 

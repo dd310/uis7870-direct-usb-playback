@@ -16,7 +16,8 @@ py tools/build_magisk.py --audio-dump <path to an extracted ROM dump>
 
 `build_magisk.py` checks the hash constants in `customize.sh` against an extracted ROM dump (the folder that contains
 `vendor/lib/...` and `system/system/lib64/libaudiopolicymanagercustom.so`) and stops, naming the file, if one of the
-three dump files is missing. To package without a dump, pass `--skip-dump-check`.
+three dump files is missing. To package without a dump, pass `--skip-dump-check`. It writes
+`uis7870-usb-direct-hifi.zip` beside the repository folder.
 
 The build compiles with `-Wall -Wextra -Werror` (only `-Wno-unused-parameter` is switched off), so any other warning
 fails it. It checks that the output is stripped, targets 32-bit ARM with the same float ABI as the stock HAL, links
@@ -48,3 +49,6 @@ It ends with `ALL PASSED (0 failures)` and exits non-zero otherwise. Its header 
 diagnostic build, compile the test with `-DUSB_HIFI_DIAG`, which adds the cases D1-D6: the CRC of the three test
 files through the direct and the mixer path, a changed sample, silence below the arm length, an overlay, the
 late-write summary, and a restart in the middle of the block.
+
+`py tools/desk_test_ps.py` checks the PowerShell blocks of the README, verifying.md and building.md: they parse, and
+no Windows line ending reaches the Android shell.

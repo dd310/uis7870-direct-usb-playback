@@ -34,7 +34,7 @@ non-32-bit hardware, direct playback passes through unchanged and prompt mixing 
 the device, the shim discards prompt audio, so prompts are not heard during music, and a prompt right after a pause
 can lose up to its first 250 ms.
 
-When music starts during a prompt, the USB device closes and reopens at the music's format (roughly 0.1 s), so the
+When music starts during a prompt, the USB device closes and reopens at the music's format (about 128 ms), so the
 prompt has a brief gap; the rest of it is mixed over the music.
 
 Players that send 16-bit (for example Tidal on Android 13 outside its own USB exclusive mode) still play at the
