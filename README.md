@@ -1,7 +1,7 @@
 # UIS7870 USB Direct Playback
 
 A Magisk module for Unisoc UIS7870 head units (Android 13). It sends music to the USB DAC without
-resampling, at the source's own sample rate, with the digital volume fixed at 0 dB. The current release is 1.0-r9.
+resampling, at the source's own sample rate, with the digital volume fixed at 0 dB. The current release is 1.0-r10.
 
 It is meant for USB DACs and digital converters that feed an external amplifier, where the amplifier does all the
 volume control. The reference device is a non-Pro SMSL PO100, an XMOS USB-to-S/PDIF converter that accepts only
@@ -18,8 +18,10 @@ volume control. The reference device is a non-Pro SMSL PO100, an XMOS USB-to-S/P
 
 The module has been reviewed thoroughly. Release 1.0-r7 is very well tested on one setup. The 1.0-r8 changes were
 tested in the car. The 1.0-r9 changes (the rule between two mixer outputs, the 5/5 limit and the diagnostic build)
-have been device-tested too, and the diagnostic build confirmed bit-perfect output for its three test files. It is
-still a proof of concept, and it changes system audio on a car head unit. Use it at your own risk.
+have been device-tested too, and the diagnostic build confirmed bit-perfect output for its three test files.
+1.0-r10 is a clean-up of 1.0-r9 with the same behaviour apart from one fix on an error path (a failed buffer
+allocation no longer stalls the reported position); it is not yet device-tested. The module is still a proof of
+concept, and it changes system audio on a car head unit. Use it at your own risk.
 
 Only one DAC has been tested: the XMOS-based SMSL PO100, which takes 32-bit samples only. Other DACs are untested.
 Navigation prompts are mixed into the music only on 32-bit hardware. On other hardware playback passes through
@@ -63,7 +65,7 @@ Lower the amplifier volume first: USB output will be at full digital level.
 1. You need a rooted DUDU7 or equivalent (UIS7870, Android 13) with Magisk. Supported firmware:
    `DUDU7870_2611061606_2610131140` and `DUDU7870_2611181128_2611161038`, which have identical audio libraries. On any
    other firmware the installer prints an untested-firmware warning, and if the libraries differ there, the hash
-   check refuses the install. The installer accepts the stock or the already patched (1.0-r8 or 1.0-r9)
+   check refuses the install. The installer accepts the stock or the already patched (1.0-r8 or later)
    `libaudiopolicymanagercustom.so`; any other version aborts the install.
 2. Keep Settings → USB Audio Output (Beta) enabled (`persist.lsec.usb_audio=true`).
 3. Uninstall `audio-samplerate-changer` and `audio-misc-settings` if present. `audio-jitter-silencer` may stay.

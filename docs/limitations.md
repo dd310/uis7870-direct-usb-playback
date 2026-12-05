@@ -19,6 +19,9 @@ on 2026-12-04: the install over r8 and of the diagnostic build over r9; sample-r
 second player; the head unit's tone over Android Auto's music, now heard; and the bit-perfect test, where all three
 test files gave their expected CRC on a direct output, with no late writes logged.
 
+1.0-r10 is a clean-up of 1.0-r9 with the same behaviour apart from one fix on an error path (a failed buffer
+allocation no longer stalls the reported position); it is not yet device-tested.
+
 Not tested: two players playing at once, switching while a prompt plays during a route, unplugging the DAC, the full
 uninstall and the recovery steps, the case that fills the 5/5 limit, and whether a gapless change of sample rate is
 bit-exact (below). Other DACs, other firmware, CarPlay, and Bluetooth audio or calls handled by the head unit are

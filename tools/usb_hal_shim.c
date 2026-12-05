@@ -13,11 +13,11 @@
  *   2. On-demand MIXER -> owner audio overlay (S32_LE hardware only):
  *      When a stream (a DIRECT, or another MIXER) owns the single ALSA playback substream,
  *      non-silent MIXER writes (navigation prompts, alerts) enter a 40 ms pre-buffer; the owner
- *      pre-ducks during the ~20 ms the pre-buffer takes to fill (about 2 owner writes, fitting the
- *      15 ms attack to 0.30 / -10.5 dB before voice onset). Once pre-buffered, voice is linearly
- *      resampled to the owner's rate and summed at 0.70 (-3.1 dB) onto the 0.30 ducked owner buffer
- *      (sum <= 1.00 headroom). While OV_IDLE and duck gain == 1.0, the owner takes the bit-perfect
- *      fast path.
+ *      pre-ducks during the ~20 ms the pre-buffer takes to fill (about 2 owner writes; the duck falls
+ *      at full scale per 15 ms, so 1.0 -> 0.30 / -10.5 dB takes 10.5 ms, before voice onset). Once
+ *      pre-buffered, voice is linearly resampled to the owner's rate and summed at 0.70 (-3.1 dB)
+ *      onto the 0.30 ducked owner buffer (sum <= 1.00 headroom). While OV_IDLE and duck gain
+ *      == 1.0, the owner takes the bit-perfect fast path.
  *   3. Explicit ALSA playback ownership handoff between DIRECT and MIXER via standby():
  *      - When DIRECT goes idle (e.g. podcast/music paused on focus loss), MIXER preempts DIRECT
  *        once DIRECT is outside the stock write and its last write ended >= 250 ms ago, and
@@ -298,19 +298,12 @@ static inline bool promotes_to_s32(uint32_t hw_fmt, uint32_t client_fmt) {
 }
 
 static bool is_buffer_silent(const void *buf, size_t bytes, uint32_t fmt) {
-    if (fmt == AUDIO_FORMAT_PCM_FLOAT) {
-        const uint32_t *p = (const uint32_t *)buf;
-        size_t n = bytes >> 2;
-        for (size_t i = 0; i < n; i++) {
-            /* Treat both +0.0f and -0.0f as silent */
-            if ((p[i] & 0x7fffffffU) != 0) return false;
-        }
-        return true;
-    }
+    /* FLOAT: the sign bit is masked, so both +0.0f and -0.0f are silent */
+    const uint32_t mask = fmt == AUDIO_FORMAT_PCM_FLOAT ? 0x7fffffffU : 0xffffffffU;
     const uint32_t *p32 = (const uint32_t *)buf;
     size_t n32 = bytes >> 2;
     for (size_t i = 0; i < n32; i++) {
-        if (p32[i] != 0) return false;
+        if ((p32[i] & mask) != 0) return false;
     }
     const uint8_t *p8 = (const uint8_t *)(p32 + n32);
     size_t rem = bytes & 3;
@@ -349,9 +342,7 @@ static void convert_to_s32(int32_t *dst, const void *src, uint32_t src_fmt, size
                 dst[i] = (int32_t)0x80000000;
             } else {
                 double d = (double)f * 2147483648.0;
-                if (d >= 2147483647.0) dst[i] = 0x7fffffff;
-                else if (d <= -2147483648.0) dst[i] = (int32_t)0x80000000;
-                else dst[i] = (int32_t)(d >= 0.0 ? (d + 0.5) : (d - 0.5));
+                dst[i] = (int32_t)(d >= 0.0 ? (d + 0.5) : (d - 0.5));
             }
         }
     }
@@ -380,6 +371,9 @@ static void convert_to_s32(int32_t *dst, const void *src, uint32_t src_fmt, size
 #define OVERLAY_SILENCE_END_MS     250U         /* 250 ms continuous silence ends a prompt */
 #define OVERLAY_DUCK_TARGET        0.30         /* -10.5 dB ducking of the owner during overlay */
 #define OVERLAY_VOICE_SCALE        0.70         /* -3.1 dB voice scale (0.30 + 0.70 = 1.00 headroom) */
+#define OVERLAY_DUCK_UNITY         0.9999       /* duck gain at or above this counts as released */
+#define OVERLAY_VOICE_ZERO         0.0001       /* voice gain at or below this counts as faded out */
+#define OVERLAY_DUCK_AGEOUT_UNITY  0.999        /* an aged-out PREBUF below this finishes its release */
 /* Reopens of a stream whose stock profile was unread; after the last it stays diverted */
 #define REOPEN_MAX_TRIES           3U
 /*
@@ -414,8 +408,8 @@ static bionic_mutex_t g_overlay_lock = { 0 };
  * g_hw_switch_lock serializes stream ownership preempts (standby()) against
  * shim_close_output_stream() so preempt_prev->orig cannot be freed mid-standby().
  * It is taken ONLY on ownership transitions, standby and close, never on steady-state writes.
- * It is held across a stock standby() or close (so the PCM is closed before another stream can
- * take the device), never across a stock write; lock order: g_hw_switch_lock -> g_overlay_lock.
+ * It is held across a stock standby(), close or reopen (so the PCM is closed before another stream
+ * can take the device), never across a stock write; lock order: g_hw_switch_lock -> g_overlay_lock.
  */
 static bionic_mutex_t g_hw_switch_lock = { 0 };
 
@@ -462,6 +456,23 @@ static void overlay_reset_all_locked(void) {
     g_ov_source = NULL;
 }
 
+/* Take the oldest frame out of the ring (g_ov_count > 0) */
+static inline void ov_pop_locked(int32_t *l, int32_t *r) {
+    uint32_t idx = g_ov_read * 2U;
+    *l = g_ov_ring[idx];
+    *r = g_ov_ring[idx + 1];
+    g_ov_read = (g_ov_read + 1U) & OVERLAY_RING_MASK;
+    g_ov_count--;
+}
+
+/* The owner sample m ducked plus the voice sample v, clamped to S32 */
+static inline int32_t duck_add_locked(int32_t m, int32_t v) {
+    double s = (double)m * g_ov_duck_gain + (double)v * g_ov_voice_gain;
+    if (s >= 2147483647.0) return 0x7fffffff;
+    if (s <= -2147483648.0) return (int32_t)0x80000000;
+    return (int32_t)s;
+}
+
 static void overlay_push_s32_locked(const int32_t *s32, uint32_t frames,
                                     uint32_t ch, uint32_t rate, bool silent, int64_t now) {
     if (frames == 0) return;
@@ -470,9 +481,6 @@ static void overlay_push_s32_locked(const int32_t *s32, uint32_t frames,
         if (silent) return;
         g_ov_rate = rate;
         g_ov_state = OV_PREBUF;
-        g_ov_silent_frames = 0;
-        g_ov_primed = false;
-        g_ov_phase = 0.0;
     } else if (rate != g_ov_rate) {
         /* Preserve g_ov_duck_gain across a mid-prompt rate change to avoid a gain step. */
         overlay_clear_ring_locked();
@@ -497,7 +505,7 @@ static void overlay_push_s32_locked(const int32_t *s32, uint32_t frames,
         g_ov_last_push_ns = now;
         if (g_ov_state == OV_FINISHING) {
             /* Always re-enter PREBUF for full 40 ms jitter margin on sentence 2+;
-             * g_ov_duck_gain < 0.9999 keeps duck smooth without stepping. */
+             * g_ov_duck_gain < OVERLAY_DUCK_UNITY keeps duck smooth without stepping. */
             g_ov_state = OV_PREBUF;
         }
     }
@@ -529,9 +537,9 @@ static void overlay_mix_onto_s32_locked(int32_t *dst_s32, uint32_t dst_frames,
     if (dst_frames == 0) return;
 
     double step = (double)g_ov_rate / (double)dst_rate;
-    double duck_attack_slew  = 1.0 / ((double)dst_rate * 0.015); /* 15 ms attack */
-    double duck_release_slew = 1.0 / ((double)dst_rate * 0.150); /* 150 ms smooth release */
-    double voice_slew        = 1.0 / ((double)dst_rate * 0.005); /* 5 ms voice fade */
+    double duck_attack_slew  = 1.0 / ((double)dst_rate * 0.015); /* full scale per 15 ms: 1.0 -> 0.30 in 10.5 ms */
+    double duck_release_slew = 1.0 / ((double)dst_rate * 0.150); /* full scale per 150 ms: 0.30 -> 1.0 in 105 ms */
+    double voice_slew        = 1.0 / ((double)dst_rate * 0.005); /* full scale per 5 ms: 0 <-> 0.70 in 3.5 ms */
     uint32_t hold_reset      = (dst_rate * 150U) / 1000U;        /* 150 ms hold between sentences */
 
     bool drain_ring = (g_ov_state == OV_ACTIVE || g_ov_state == OV_FINISHING);
@@ -542,21 +550,12 @@ static void overlay_mix_onto_s32_locked(int32_t *dst_s32, uint32_t dst_frames,
 
         if (drain_ring) {
             if (!g_ov_primed && g_ov_count > 0) {
-                uint32_t idx = g_ov_read * 2U;
-                g_ov_prev_l = g_ov_ring[idx];
-                g_ov_prev_r = g_ov_ring[idx + 1];
-                g_ov_read = (g_ov_read + 1U) & OVERLAY_RING_MASK;
-                g_ov_count--;
+                ov_pop_locked(&g_ov_prev_l, &g_ov_prev_r);
                 g_ov_primed = true;
-                g_ov_phase = 0.0;
             }
 
             while (g_ov_phase >= 1.0 && g_ov_count > 0) {
-                uint32_t idx = g_ov_read * 2U;
-                g_ov_prev_l = g_ov_ring[idx];
-                g_ov_prev_r = g_ov_ring[idx + 1];
-                g_ov_read = (g_ov_read + 1U) & OVERLAY_RING_MASK;
-                g_ov_count--;
+                ov_pop_locked(&g_ov_prev_l, &g_ov_prev_r);
                 g_ov_phase -= 1.0;
             }
 
@@ -573,7 +572,7 @@ static void overlay_mix_onto_s32_locked(int32_t *dst_s32, uint32_t dst_frames,
             } else if (g_ov_primed) {
                 /*
                  * Underrun or end of ring: hold last sample steady and drop have_voice so the
-                 * 5 ms voice_gain ramp fades out smoothly without a click.
+                 * voice_gain ramp (0.70 -> 0 in 3.5 ms) fades out smoothly without a click.
                  */
                 ov_l = g_ov_prev_l;
                 ov_r = g_ov_prev_r;
@@ -607,23 +606,13 @@ static void overlay_mix_onto_s32_locked(int32_t *dst_s32, uint32_t dst_frames,
             if (g_ov_duck_gain > duck_target) g_ov_duck_gain = duck_target;
         }
 
-        double dl = (double)dst_s32[i * dst_ch] * g_ov_duck_gain +
-                    (double)ov_l * g_ov_voice_gain;
-        if (dl >= 2147483647.0) dst_s32[i * dst_ch] = 0x7fffffff;
-        else if (dl <= -2147483648.0) dst_s32[i * dst_ch] = (int32_t)0x80000000;
-        else dst_s32[i * dst_ch] = (int32_t)dl;
-
-        if (dst_ch >= 2) {
-            double dr = (double)dst_s32[i * dst_ch + 1] * g_ov_duck_gain +
-                        (double)ov_r * g_ov_voice_gain;
-            if (dr >= 2147483647.0) dst_s32[i * dst_ch + 1] = 0x7fffffff;
-            else if (dr <= -2147483648.0) dst_s32[i * dst_ch + 1] = (int32_t)0x80000000;
-            else dst_s32[i * dst_ch + 1] = (int32_t)dr;
-        }
+        int32_t *d = &dst_s32[i * dst_ch];
+        d[0] = duck_add_locked(d[0], ov_l);
+        if (dst_ch >= 2) d[1] = duck_add_locked(d[1], ov_r);
 
         if ((g_ov_state == OV_FINISHING || g_ov_state == OV_IDLE) &&
             g_ov_count == 0 && g_ov_duck_hold_frames == 0 &&
-            g_ov_duck_gain >= 0.9999 && g_ov_voice_gain <= 0.0001) {
+            g_ov_duck_gain >= OVERLAY_DUCK_UNITY && g_ov_voice_gain <= OVERLAY_VOICE_ZERO) {
             overlay_reset_all_locked();
             break;
         }
@@ -704,7 +693,8 @@ static bool ensure_conv_buf(struct shim_stream_out *w, size_t bytes) {
     return true;
 }
 
-/* Single owner-release helper shared by shim_out_standby and shim_close_output_stream. */
+/* Single owner-release helper shared by shim_out_standby, shim_close_output_stream and takeover_finish (a failed
+ * reopen). */
 static void release_owner_locked(struct shim_stream_out *w) {
     if (g_owner_stream == w) {
         g_owner_stream = NULL;
@@ -716,6 +706,19 @@ static void release_owner_locked(struct shim_stream_out *w) {
         if (g_ov_state != OV_IDLE) g_ov_state = OV_FINISHING;
         g_ov_source = NULL;
     }
+}
+
+/* Milliseconds of a non-negative time, up to 4000 (32-bit division: 64-bit needs a helper the import
+ * allow-list does not have) */
+static uint32_t ms_capped(int64_t ns) {
+    if (ns > 4000000000LL) ns = 4000000000LL;
+    return (uint32_t)ns / 1000000U;
+}
+
+/* The duration of frames at rate, in nanoseconds (whole microseconds) */
+static int64_t frames_ns(size_t frames, uint32_t rate) {
+    uint32_t dur_us = (uint32_t)(((double)frames * 1000000.0) / (double)rate);
+    return (int64_t)dur_us * 1000LL;
 }
 
 #ifdef USB_HIFI_DIAG
@@ -785,17 +788,9 @@ static void diag_crc_feed(struct shim_stream_out *w, const int32_t *s, uint32_t 
     }
 }
 
-/* Milliseconds of a non-negative time, up to 4000 (32-bit division: 64-bit needs a helper the import
- * allow-list does not have) */
-static uint32_t diag_ms(int64_t ns) {
-    if (ns > 4000000000LL) ns = 4000000000LL;
-    return (uint32_t)ns / 1000000U;
-}
-
 /* frames: the yardstick, max(the write's frames, the stream's HAL buffer frames) */
 static void diag_late_check(struct shim_stream_out *w, uint32_t frames, int64_t start, int64_t end) {
-    uint32_t dur_us = (uint32_t)(((double)frames * 1000000.0) / (double)w->hw_rate);
-    int64_t dur_ns = (int64_t)dur_us * 1000LL;
+    int64_t dur_ns = frames_ns(frames, w->hw_rate);
     int64_t gap_ns = start - w->dg_last_end_ns;
     int64_t write_ns = end - start;
     if (w->dg_last_end_ns != 0 && gap_ns < OWNER_IDLE_PREEMPT_NS &&
@@ -807,8 +802,8 @@ static void diag_late_check(struct shim_stream_out *w, uint32_t frames, int64_t 
     w->dg_last_end_ns = end;
     if (w->dg_late_count > 0 && end - w->dg_late_log_ns >= DIAG_LATE_LOG_NS) {
         LOGI("diag late writes: count=%u worst_gap_ms=%u worst_write_ms=%u kind=%s rate=%u",
-             (unsigned)w->dg_late_count, (unsigned)diag_ms(w->dg_late_gap_ns),
-             (unsigned)diag_ms(w->dg_late_write_ns), w->is_direct ? "DIRECT" : "MIXER",
+             (unsigned)w->dg_late_count, (unsigned)ms_capped(w->dg_late_gap_ns),
+             (unsigned)ms_capped(w->dg_late_write_ns), w->is_direct ? "DIRECT" : "MIXER",
              (unsigned)w->hw_rate);
         w->dg_late_count = 0;
         w->dg_late_gap_ns = 0;
@@ -836,14 +831,11 @@ static intptr_t dac_write(struct shim_stream_out *w, const void *buf, size_t byt
 #endif
 
 /* Single write helper for pass-through, S32 promotion, and overlay mixing. */
-static intptr_t write_converted(struct shim_stream_out *w, const void *buffer,
-                                size_t bytes, bool mix_overlay) {
+static intptr_t write_converted(struct shim_stream_out *w, const void *buffer, size_t bytes,
+                                size_t samples, size_t frames, bool mix_overlay) {
     if (!w->needs_conv && !mix_overlay) {
         return dac_write(w, buffer, bytes, false);
     }
-    size_t samples = bytes / w->client_bps;
-    size_t frames = samples / w->channels;
-    if (frames == 0) return 0;
     size_t out_bytes = samples * 4;
 
     if (!ensure_conv_buf(w, out_bytes)) {
@@ -870,10 +862,7 @@ static intptr_t write_converted(struct shim_stream_out *w, const void *buffer,
 static bool owner_idle_locked(int64_t now, uint32_t *idle_ms_out) {
     if (g_owner_stream->in_write) return false;
     int64_t idle_ns = (now > g_owner_write_end_ns) ? (now - g_owner_write_end_ns) : 0;
-    if (idle_ms_out) {
-        int64_t clamped = (idle_ns > 4000000000LL) ? 4000000000LL : idle_ns;
-        *idle_ms_out = (uint32_t)((uint32_t)clamped / 1000000U);
-    }
+    if (idle_ms_out) *idle_ms_out = ms_capped(idle_ns);
     return idle_ns >= OWNER_IDLE_PREEMPT_NS;
 }
 
@@ -934,11 +923,7 @@ static void flush_ring_to_mixer_hw(struct shim_stream_out *w) {
                 break;
             }
             for (uint32_t i = 0; i < chunk_frames; i++) {
-                uint32_t idx = g_ov_read * 2U;
-                w->conv_buf[i * 2U]     = g_ov_ring[idx];
-                w->conv_buf[i * 2U + 1] = g_ov_ring[idx + 1];
-                g_ov_read = (g_ov_read + 1U) & OVERLAY_RING_MASK;
-                g_ov_count--;
+                ov_pop_locked(&w->conv_buf[i * 2U], &w->conv_buf[i * 2U + 1]);
             }
             pthread_mutex_unlock(&g_overlay_lock);
 
@@ -1046,34 +1031,44 @@ static inline bool reopen_on_hold(const struct shim_stream_out *w, int64_t now) 
     return w->reopen_pending && (w->reopen_tries >= REOPEN_MAX_TRIES || now < w->reopen_next_ns);
 }
 
-/* Single divert (MIXER, a stream whose stock profile is unread, or a DIRECT waiting while another DIRECT
- * plays) + monotonic bookkeeping + real-time pacing helper. */
-static intptr_t divert_and_pace_mixer(struct shim_stream_out *w, const void *buffer,
-                                      size_t bytes, size_t samples, size_t frames,
-                                      bool push_to_ring, bool silent, int64_t now) {
-    if (push_to_ring) {
-        size_t out_bytes = samples * 4;
-        if (ensure_conv_buf(w, out_bytes)) {
-            convert_to_s32(w->conv_buf, buffer, w->client_format, samples);
-            pthread_mutex_lock(&g_overlay_lock);
-            if (ring_takes_locked(w, silent)) {
-                overlay_push_s32_locked(w->conv_buf, (uint32_t)frames,
-                                        w->channels, w->hw_rate, silent, now);
-                if (g_ov_state != OV_IDLE) g_ov_source = w;
-            }
-            w->diverted_active = true;
-            w->diverted_frames += (uint64_t)frames;
-            pthread_mutex_unlock(&g_overlay_lock);
-        }
-    } else {
-        pthread_mutex_lock(&g_overlay_lock);
-        w->diverted_active = true;
-        w->diverted_frames += (uint64_t)frames;
-        pthread_mutex_unlock(&g_overlay_lock);
-    }
+/*
+ * The end of a takeover, under g_hw_switch_lock with g_overlay_lock not held, after w became the owner:
+ * the previous owner's stock stream goes to standby, then w's stock stream is reopened if its profile was
+ * unread. False when that reopen failed: w has released the device again (the caller then diverts its write).
+ */
+static bool takeover_finish(struct shim_stream_out *w, struct shim_stream_out *prev) {
+    /* Its PCM is closed before the reopen or the write, which would otherwise find it busy */
+    if (prev) prev->orig->common.standby(&prev->orig->common);
+    if (!w->reopen_pending || reopen_stock_locked(w)) return true;
+    pthread_mutex_lock(&g_overlay_lock);
+    release_owner_locked(w);
+    w->in_write = false;
+    pthread_mutex_unlock(&g_overlay_lock);
+    return false;
+}
 
-    uint32_t dur_us = (uint32_t)(((double)frames * 1000000.0) / (double)w->hw_rate);
-    int64_t dur_ns = (int64_t)dur_us * 1000LL;
+/*
+ * A write that does not reach the device (a MIXER while another stream owns it, a stream whose stock
+ * profile is unread, a DIRECT waiting while another DIRECT plays, a failed reopen): its frames go to the
+ * overlay ring when push_to_ring and the ring takes them, always count in the reported position, and the
+ * write is paced in real time.
+ */
+static intptr_t divert_and_pace(struct shim_stream_out *w, const void *buffer,
+                                size_t bytes, size_t samples, size_t frames,
+                                bool push_to_ring, bool silent, int64_t now) {
+    bool converted = push_to_ring && ensure_conv_buf(w, samples * 4);
+    if (converted) convert_to_s32(w->conv_buf, buffer, w->client_format, samples);
+    pthread_mutex_lock(&g_overlay_lock);
+    if (converted && ring_takes_locked(w, silent)) {
+        overlay_push_s32_locked(w->conv_buf, (uint32_t)frames,
+                                w->channels, w->hw_rate, silent, now);
+        if (g_ov_state != OV_IDLE) g_ov_source = w;
+    }
+    w->diverted_active = true;
+    w->diverted_frames += (uint64_t)frames;
+    pthread_mutex_unlock(&g_overlay_lock);
+
+    int64_t dur_ns = frames_ns(frames, w->hw_rate);
     int64_t cur = monotonic_ns();
     if (w->ov_next_pace_ns == 0 || (cur - w->ov_next_pace_ns) > 100000000LL) {
         w->ov_next_pace_ns = cur + dur_ns;
@@ -1156,37 +1151,29 @@ static char *augment_sup_formats(char *orig_str) {
     char *val_start = key + 12;
     char *val_end = val_start;
     while (*val_end && *val_end != ';') val_end++;
-
-    bool has_32 = false;
-    {
-        char saved = *val_end;
-        *val_end = '\0';
-        has_32 = (strstr(val_start, "AUDIO_FORMAT_PCM_32_BIT") != NULL);
-        *val_end = saved;
-    }
-    if (!has_32) return orig_str;
-
-    size_t orig_len = strlen(orig_str);
-    char *out = (char *)malloc(orig_len + 128);
-    if (!out) return orig_str;
-
     size_t prefix_len = (size_t)(val_end - orig_str);
-    memcpy(out, orig_str, prefix_len);
-    size_t pos = prefix_len;
+    size_t tail_len = strlen(val_end);
 
+    /* The value is cut at val_end for the searches, and restored before any return */
     char saved = *val_end;
     *val_end = '\0';
-    for (size_t i = 0; i < NUM_PROMOTED_FMTS; i++) {
-        if (!strstr(val_start, k_promoted_fmts[i].name)) {
-            size_t elen = strlen(k_promoted_fmts[i].name);
-            out[pos++] = '|';
-            memcpy(out + pos, k_promoted_fmts[i].name, elen);
-            pos += elen;
+    char *out = NULL;
+    if (strstr(val_start, "AUDIO_FORMAT_PCM_32_BIT")) out = (char *)malloc(prefix_len + tail_len + 128);
+    size_t pos = prefix_len;
+    if (out) {
+        memcpy(out, orig_str, prefix_len);
+        for (size_t i = 0; i < NUM_PROMOTED_FMTS; i++) {
+            if (!strstr(val_start, k_promoted_fmts[i].name)) {
+                size_t elen = strlen(k_promoted_fmts[i].name);
+                out[pos++] = '|';
+                memcpy(out + pos, k_promoted_fmts[i].name, elen);
+                pos += elen;
+            }
         }
     }
     *val_end = saved;
+    if (!out) return orig_str;
 
-    size_t tail_len = strlen(val_end);
     memcpy(out + pos, val_end, tail_len + 1);
     free(orig_str);
     return out;
@@ -1224,22 +1211,21 @@ static int shim_out_set_volume(struct audio_stream_out *s, float left, float rig
  */
 static bool owner_write_begin_locked(struct shim_stream_out *w, int64_t now) {
     /* Age out any stale prompt tail left in the ring if MIXER hasn't pushed in >300 ms */
-    if (g_ov_state != OV_IDLE && g_ov_last_push_ns != 0 &&
-        (now - g_ov_last_push_ns) > OVERLAY_STALE_NS) {
+    if (g_ov_state != OV_IDLE && (now - g_ov_last_push_ns) > OVERLAY_STALE_NS) {
         if ((now - g_owner_write_end_ns) > OVERLAY_STALE_NS) {
             /* The owner was paused too: what waits in the ring is from before the pause, in
              * every state (the MIXER may have gone to standby without taking the device) */
             overlay_reset_all_locked();
         } else if (g_ov_state == OV_PREBUF) {
             overlay_clear_ring_locked();
-            g_ov_state = (g_ov_duck_gain < 0.999) ? OV_FINISHING : OV_IDLE;
+            g_ov_state = (g_ov_duck_gain < OVERLAY_DUCK_AGEOUT_UNITY) ? OV_FINISHING : OV_IDLE;
         } else if (g_ov_state == OV_ACTIVE) {
             g_ov_state = OV_FINISHING;
         }
     }
     w->in_write = true;
     /* Include OV_PREBUF so the owner pre-ducks during the ~20 ms the pre-buffer takes to fill */
-    return w->hw_fmt == AUDIO_FORMAT_PCM_32_BIT && (g_ov_state != OV_IDLE || g_ov_duck_gain < 0.9999);
+    return w->hw_fmt == AUDIO_FORMAT_PCM_32_BIT && (g_ov_state != OV_IDLE || g_ov_duck_gain < OVERLAY_DUCK_UNITY);
 }
 
 /* The stock write returned: false when w lost the device during it */
@@ -1281,8 +1267,8 @@ static intptr_t shim_out_write(struct audio_stream_out *s, const void *buffer, s
             /* The owner (DIRECT or another MIXER) plays: this sound goes to its overlay */
             bool should_push = should_push_locked(w, silent);
             pthread_mutex_unlock(&g_overlay_lock);
-            return divert_and_pace_mixer(w, buffer, bytes, samples, frames,
-                                         should_push, silent, now);
+            return divert_and_pace(w, buffer, bytes, samples, frames,
+                                   should_push, silent, now);
         }
 
         if (other_owns && silent && g_ov_count == 0) {
@@ -1290,14 +1276,14 @@ static intptr_t shim_out_write(struct audio_stream_out *s, const void *buffer, s
              * Frames waiting in the ring take the device even on silence, so they play at the
              * idle mark, not at the next sound */
             pthread_mutex_unlock(&g_overlay_lock);
-            return divert_and_pace_mixer(w, buffer, bytes, samples, frames,
-                                         false, true, now);
+            return divert_and_pace(w, buffer, bytes, samples, frames,
+                                   false, true, now);
         }
 
         if (reopen_on_hold(w, now)) {
             /* Its profile is unread and it may not try a reopen now: paced and discarded */
             pthread_mutex_unlock(&g_overlay_lock);
-            return divert_and_pace_mixer(w, buffer, bytes, samples, frames, false, silent, now);
+            return divert_and_pace(w, buffer, bytes, samples, frames, false, silent, now);
         }
 
         /* Take/keep hardware ownership for MIXER (preempting an idle owner if needed) */
@@ -1322,8 +1308,8 @@ static intptr_t shim_out_write(struct audio_stream_out *s, const void *buffer, s
                     bool push = should_push_locked(w, silent);
                     pthread_mutex_unlock(&g_overlay_lock);
                     pthread_mutex_unlock(&g_hw_switch_lock);
-                    return divert_and_pace_mixer(w, buffer, bytes, samples, frames,
-                                                 push, silent, tnow);
+                    return divert_and_pace(w, buffer, bytes, samples, frames,
+                                           push, silent, tnow);
                 }
             }
             /* Taking the device from an idle or released owner: this stream's own frames waiting in
@@ -1342,20 +1328,12 @@ static intptr_t shim_out_write(struct audio_stream_out *s, const void *buffer, s
             w->ov_next_pace_ns = 0;
             pthread_mutex_unlock(&g_overlay_lock);
             if (preempt_prev) {
-                /* Its PCM is closed before the reopen or the write, which would otherwise find it busy */
                 LOGI("MIXER preempting idle %s via standby() (idle_ms=%u ring=%u)",
                      preempt_prev->is_direct ? "DIRECT" : "MIXER", takeover_idle_ms, takeover_ring);
-                preempt_prev->orig->common.standby(&preempt_prev->orig->common);
             }
-            if (w->reopen_pending && !reopen_stock_locked(w)) {
-                pthread_mutex_lock(&g_overlay_lock);
-                release_owner_locked(w);
-                w->in_write = false;
-                pthread_mutex_unlock(&g_overlay_lock);
-                pthread_mutex_unlock(&g_hw_switch_lock);
-                return divert_and_pace_mixer(w, buffer, bytes, samples, frames, false, silent, now);
-            }
+            bool took = takeover_finish(w, preempt_prev);
             pthread_mutex_unlock(&g_hw_switch_lock);
+            if (!took) return divert_and_pace(w, buffer, bytes, samples, frames, false, silent, now);
         }
 
         /* Preserve any prompt audio queued in the ring while the owner was pausing or releasing */
@@ -1363,7 +1341,7 @@ static intptr_t shim_out_write(struct audio_stream_out *s, const void *buffer, s
             flush_ring_to_mixer_hw(w);
         }
 
-        intptr_t ret = write_converted(w, buffer, bytes, mix_overlay);
+        intptr_t ret = write_converted(w, buffer, bytes, samples, frames, mix_overlay);
 
         /* Post-write ownership re-check: covers DIRECT preempting MIXER mid-write */
         if (!owner_write_end(w)) {
@@ -1383,7 +1361,7 @@ static intptr_t shim_out_write(struct audio_stream_out *s, const void *buffer, s
         /* Its profile is unread and it may not try a reopen now, or another DIRECT is playing:
          * paced and discarded */
         pthread_mutex_unlock(&g_overlay_lock);
-        return divert_and_pace_mixer(w, buffer, bytes, samples, frames, false, false, now);
+        return divert_and_pace(w, buffer, bytes, samples, frames, false, false, now);
     } else {
         pthread_mutex_unlock(&g_overlay_lock);
         pthread_mutex_lock(&g_hw_switch_lock);
@@ -1393,9 +1371,9 @@ static intptr_t shim_out_write(struct audio_stream_out *s, const void *buffer, s
             /* Another DIRECT took the device or resumed while we waited for g_hw_switch_lock */
             pthread_mutex_unlock(&g_overlay_lock);
             pthread_mutex_unlock(&g_hw_switch_lock);
-            return divert_and_pace_mixer(w, buffer, bytes, samples, frames, false, false, tnow);
+            return divert_and_pace(w, buffer, bytes, samples, frames, false, false, tnow);
         }
-        struct shim_stream_out *preempt_prev = (g_owner_stream != w) ? g_owner_stream : NULL;
+        struct shim_stream_out *preempt_prev = g_owner_stream;
         /* Taking the device from a paused or released DIRECT: prompt frames waiting in the ring
          * (pushed while that DIRECT held the device) play in this stream's overlay, unless the
          * prompt stopped pushing sound more than OVERLAY_STALE_NS ago */
@@ -1411,21 +1389,14 @@ static intptr_t shim_out_write(struct audio_stream_out *s, const void *buffer, s
         if (preempt_prev) {
             LOGI("DIRECT preempting previous stream via standby() (ring=%u diverted=%llu)",
                  takeover_ring, waited_frames);
-            preempt_prev->orig->common.standby(&preempt_prev->orig->common);
         }
-        if (w->reopen_pending && !reopen_stock_locked(w)) {
-            pthread_mutex_lock(&g_overlay_lock);
-            release_owner_locked(w);
-            w->in_write = false;
-            pthread_mutex_unlock(&g_overlay_lock);
-            pthread_mutex_unlock(&g_hw_switch_lock);
-            return divert_and_pace_mixer(w, buffer, bytes, samples, frames, false, false, now);
-        }
+        bool took = takeover_finish(w, preempt_prev);
         pthread_mutex_unlock(&g_hw_switch_lock);
+        if (!took) return divert_and_pace(w, buffer, bytes, samples, frames, false, false, now);
     }
 
     /* in_write keeps MIXER from taking the device during the write, a PCM reopen included */
-    intptr_t ret = write_converted(w, buffer, bytes, mix_overlay);
+    intptr_t ret = write_converted(w, buffer, bytes, samples, frames, mix_overlay);
     owner_write_end(w);
     return ret;
 }
@@ -1538,29 +1509,24 @@ static int shim_get_audio_port(struct audio_hw_device *d, void *port_void) {
     return to_shim_dev(d)->orig->get_audio_port(to_shim_dev(d)->orig, port_void);
 }
 
+/* Index of the first profile of format fmt among the port's (at most 32) profiles, or -1 */
+static int profile_index(const struct audio_port_v7_prefix *p, uint32_t fmt) {
+    for (uint32_t i = 0; i < p->num_audio_profiles && i < 32; i++) {
+        if (p->audio_profiles[i].format == fmt) return (int)i;
+    }
+    return -1;
+}
+
 static int shim_get_audio_port_v7(struct audio_hw_device *d, void *port_void) {
     struct shim_audio_device *w = to_shim_dev(d);
     int ret = w->orig->get_audio_port_v7(w->orig, port_void);
     if (ret == 0 && port_void) {
         struct audio_port_v7_prefix *p = (struct audio_port_v7_prefix *)port_void;
         if (p->type == AUDIO_PORT_TYPE_DEVICE && p->role == AUDIO_PORT_ROLE_SINK) {
-            int idx32 = -1;
-            for (uint32_t i = 0; i < p->num_audio_profiles && i < 32; i++) {
-                if (p->audio_profiles[i].format == AUDIO_FORMAT_PCM_32_BIT) {
-                    idx32 = (int)i;
-                    break;
-                }
-            }
+            int idx32 = profile_index(p, AUDIO_FORMAT_PCM_32_BIT);
             if (idx32 >= 0) {
                 for (size_t k = 0; k < NUM_PROMOTED_FMTS; k++) {
-                    bool present = false;
-                    for (uint32_t i = 0; i < p->num_audio_profiles && i < 32; i++) {
-                        if (p->audio_profiles[i].format == k_promoted_fmts[k].format) {
-                            present = true;
-                            break;
-                        }
-                    }
-                    if (!present && p->num_audio_profiles < 32) {
+                    if (profile_index(p, k_promoted_fmts[k].format) < 0 && p->num_audio_profiles < 32) {
                         struct audio_profile *dst = &p->audio_profiles[p->num_audio_profiles];
                         memcpy(dst, &p->audio_profiles[idx32], sizeof(struct audio_profile));
                         dst->format = k_promoted_fmts[k].format;
@@ -1580,9 +1546,9 @@ static int shim_open_output_stream(struct audio_hw_device *d, int32_t handle, ui
                                    struct audio_stream_out **stream_out, const char *address) {
     struct shim_audio_device *w = to_shim_dev(d);
     struct audio_config_prefix *cfg = (struct audio_config_prefix *)config_void;
-    uint32_t req_fmt = cfg ? cfg->format : AUDIO_FORMAT_DEFAULT;
-    uint32_t req_rate = cfg ? cfg->sample_rate : 0;
-    uint32_t req_mask = cfg ? cfg->channel_mask : 0;
+    uint32_t req_fmt = cfg->format;
+    uint32_t req_rate = cfg->sample_rate;
+    uint32_t req_mask = cfg->channel_mask;
 
     /*
      * CRITICAL: Stock 32-bit audio.usb.default.so maps config->format via
@@ -1590,7 +1556,7 @@ static int shim_open_output_stream(struct audio_hw_device *d, int32_t handle, ui
      * at 0x2916 ("invalid audio format 0x5") for AUDIO_FORMAT_PCM_FLOAT.
      * Pre-mutate PCM_FLOAT -> PCM_32_BIT before delegating, and restore on error.
      */
-    if (cfg && req_fmt == AUDIO_FORMAT_PCM_FLOAT) {
+    if (req_fmt == AUDIO_FORMAT_PCM_FLOAT) {
         cfg->format = AUDIO_FORMAT_PCM_32_BIT;
     }
 
@@ -1601,19 +1567,14 @@ static int shim_open_output_stream(struct audio_hw_device *d, int32_t handle, ui
         LOGE("open_output_stream(%s flags=%#x devices=%#x): rate=%u ch_mask=%#x fmt=%#x refused by stock HAL: %d",
              (flags & AUDIO_OUTPUT_FLAG_DIRECT) ? "DIRECT" : "MIXER", flags, devices,
              req_rate, req_mask, req_fmt, ret);
-        if (cfg && req_fmt == AUDIO_FORMAT_PCM_FLOAT) {
-            cfg->format = req_fmt;
-        }
-        return ret;
+        goto fail;
     }
 
     struct shim_stream_out *sw = (struct shim_stream_out *)calloc(1, sizeof(*sw));
     if (!sw) {
         w->orig->close_output_stream(w->orig, orig_out);
-        if (cfg && req_fmt == AUDIO_FORMAT_PCM_FLOAT) {
-            cfg->format = req_fmt;
-        }
-        return -12;
+        ret = -12;
+        goto fail;
     }
     sw->orig = orig_out;
     sw->is_direct = ((flags & AUDIO_OUTPUT_FLAG_DIRECT) != 0);
@@ -1642,10 +1603,8 @@ static int shim_open_output_stream(struct audio_hw_device *d, int32_t handle, ui
         if (refuse) {
             free(sw);
             w->orig->close_output_stream(w->orig, orig_out);
-            if (cfg && req_fmt == AUDIO_FORMAT_PCM_FLOAT) {
-                cfg->format = req_fmt;
-            }
-            return refuse;
+            ret = refuse;
+            goto fail;
         }
         sw->reopen_pending = true;
         sw->hal = w->orig;
@@ -1669,7 +1628,7 @@ static int shim_open_output_stream(struct audio_hw_device *d, int32_t handle, ui
             sw->needs_conv = true;
             sw->client_format = req_fmt;
             sw->client_bps = format_bytes_per_sample(req_fmt);
-            if (cfg) cfg->format = req_fmt;
+            cfg->format = req_fmt;
         } else {
             sw->needs_conv = false;
             sw->client_format = sw->hw_fmt;
@@ -1700,6 +1659,12 @@ static int shim_open_output_stream(struct audio_hw_device *d, int32_t handle, ui
 
     *stream_out = &sw->stream;
     return 0;
+
+fail:
+    if (req_fmt == AUDIO_FORMAT_PCM_FLOAT) {
+        cfg->format = req_fmt;
+    }
+    return ret;
 }
 
 static void shim_close_output_stream(struct audio_hw_device *d, struct audio_stream_out *out) {

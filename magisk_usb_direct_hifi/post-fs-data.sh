@@ -50,12 +50,10 @@ EXPECTED_POLICY_SHA="$(read_env EXPECTED_POLICY_SHA)"
 EXPECTED_POLICY_PATCHED_SHA="$(read_env EXPECTED_POLICY_PATCHED_SHA)"
 EXPECTED_XML_SHA="$(read_env EXPECTED_XML_SHA)"
 
-[ -n "$EXPECTED_ALSA_SHA" ] || disable_self
-[ -n "$EXPECTED_ALSA_PATCHED_SHA" ] || disable_self
-[ -n "$EXPECTED_USBHAL_SHA" ] || disable_self
-[ -n "$EXPECTED_POLICY_SHA" ] || disable_self
-[ -n "$EXPECTED_POLICY_PATCHED_SHA" ] || disable_self
-[ -n "$EXPECTED_XML_SHA" ] || disable_self
+for v in "$EXPECTED_ALSA_SHA" "$EXPECTED_ALSA_PATCHED_SHA" "$EXPECTED_USBHAL_SHA" \
+    "$EXPECTED_POLICY_SHA" "$EXPECTED_POLICY_PATCHED_SHA" "$EXPECTED_XML_SHA"; do
+    [ -n "$v" ] || disable_self
+done
 
 # A vendor fingerprint other than the one recorded at install only warns (logcat and the module
 # description Magisk shows); the library hashes below still disable the module on a mismatch

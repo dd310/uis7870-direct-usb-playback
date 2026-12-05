@@ -36,7 +36,7 @@ py tools/build_magisk.py --diag --audio-dump <path to an extracted ROM dump>
 
 ## The desk test
 
-The desk test `tools/desk_test_shim.c` (64 cases; 70 with the diagnostic code) runs the shim's stream handovers on a
+The desk test `tools/desk_test_shim.c` (65 cases; 71 with the diagnostic code) runs the shim's stream handovers on a
 virtual clock. It should pass before the module is packaged. It writes into `tools/shim_build`, which
 `tools/build_usb_shim.py` creates, so run the build first:
 

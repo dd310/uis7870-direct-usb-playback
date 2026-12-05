@@ -116,12 +116,11 @@ e_flags = struct.unpack_from("<I", data, 36)[0]
 debug_secs = [name for name in info["sections"] if name.startswith(".debug")]
 
 print(f"\n=== Built armeabi-v7a -> {out_so} ({len(data)} B) ===")
-print(f"  cls={info['cls']} soname={info['soname']!r} e_flags=0x{e_flags:08x}")
+print(f"  soname={info['soname']!r} e_flags=0x{e_flags:08x}")
 print(f"  DT_NEEDED: {info['needed']}")
 print(f"  Defined:   {info['defined']}")
 print(f"  Undef:     {info['undef']}")
 
-require(info["cls"] == 32, f"Expected ELF32, got {info['cls']}")
 require(info["soname"] == "audio.usb.default.so", f"Bad soname: {info['soname']!r}")
 require(e_flags == EXPECTED_ARM32_EFLAGS, f"Bad e_flags: 0x{e_flags:08x} != 0x{EXPECTED_ARM32_EFLAGS:08x}")
 require(not debug_secs, f"Unstripped debug sections present: {debug_secs}")

@@ -189,6 +189,15 @@ expected_entries = {
     "files/usb_audio_policy_configuration.xml",
 }
 
+
+def add(zf, rel, data, mode):
+    zi = zipfile.ZipInfo(rel)
+    zi.compress_type = zipfile.ZIP_DEFLATED
+    zi.external_attr = mode << 16
+    zf.writestr(zi, data)
+    print(f"  {oct(mode)}  {len(data):6d} B  {rel}")
+
+
 with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
     seen = set()
     for dp, _, fns in os.walk(mod_root):
@@ -200,26 +209,16 @@ with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             data = open(full, "rb").read().replace(b"\r\n", b"\n")
             if args.diag and rel == "module.prop":
                 data = diag_module_prop(data)
-            zi = zipfile.ZipInfo(rel)
-            zi.compress_type = zipfile.ZIP_DEFLATED
             mode = 0o100755 if (rel.endswith(".sh") or rel.endswith("update-binary")) else 0o100644
-            zi.external_attr = mode << 16
-            zf.writestr(zi, data)
+            add(zf, rel, data, mode)
             seen.add(rel)
-            print(f"  {oct(mode)}  {len(data):6d} B  {rel}")
 
     missing = expected_entries - seen
     require(not missing, f"Missing module files: {missing}")
     extra = seen - expected_entries
     require(not extra, f"Unexpected extra files in magisk_usb_direct_hifi/: {extra}")
 
-    shim_rel = "system/vendor/lib/hw/audio.usb.default.so"
-    shim_data = open(built_shim, "rb").read()
-    zi = zipfile.ZipInfo(shim_rel)
-    zi.compress_type = zipfile.ZIP_DEFLATED
-    zi.external_attr = 0o100644 << 16
-    zf.writestr(zi, shim_data)
-    print(f"  {oct(0o100644)}  {len(shim_data):6d} B  {shim_rel}")
+    add(zf, "system/vendor/lib/hw/audio.usb.default.so", open(built_shim, "rb").read(), 0o100644)
 
 zip_sha = sha256_file(out_zip)
 print(f"\nCreated: {out_zip} ({os.path.getsize(out_zip)} bytes)")

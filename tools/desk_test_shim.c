@@ -34,10 +34,13 @@
 #define dlsym mock_dlsym
 #define dlclose mock_dlclose
 #define dlerror mock_dlerror
+#define realloc mock_realloc
 #include SHIM_SRC
 #undef usleep
 #undef clock_gettime
+#undef realloc
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
 
@@ -82,6 +85,9 @@ void *mock_dlopen(const char *f, int fl) { (void)f; (void)fl; return 0; }
 void *mock_dlsym(void *h, const char *s) { (void)h; (void)s; return 0; }
 int mock_dlclose(void *h) { (void)h; return 0; }
 char *mock_dlerror(void) { return "mock"; }
+/* The shim's buffer allocations fail while set (T31) */
+static int g_realloc_fail = 0;
+void *mock_realloc(void *p, size_t n) { return g_realloc_fail ? NULL : realloc(p, n); }
 
 /* ---- mock stock streams ---- */
 struct mock_out {
@@ -247,10 +253,6 @@ static int prompt_frames_kept(void) {
 }
 
 static int32_t g_silence_buf[1920 * 2];
-static void mixer_write_silence(void) {
-    g_mixer_shim->stream.write(&g_mixer_shim->stream, g_silence_buf, g_mixer_frames * 8);
-}
-
 static void stream_write(struct shim_stream_out *s, const int32_t *buf, uint32_t frames) {
     s->stream.write(&s->stream, buf, frames * 8);
 }
@@ -499,7 +501,8 @@ int main(int argc, char **argv) {
             uint32_t first = 0;
             for (int i = 0; i < sound1 + gap + sound2; i++) {
                 int64_t start = g_now;
-                if (i < sound1 || i >= sound1 + gap) mixer_write(); else mixer_write_silence();
+                if (i < sound1 || i >= sound1 + gap) mixer_write();
+                else stream_write(g_mixer_shim, g_silence_buf, g_mixer_frames);
                 if (i == sound1 - 1) first = g_ov_count;
                 if (!takeover_t && owner_kind() == KIND_MIXER) takeover_t = start;
             }
@@ -1361,6 +1364,30 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 4; i++) sat = sat && mix[i * 2] == 0x7fffffff && mix[i * 2 + 1] == (int32_t)0x80000000;
         printf("T14: duck=%.4f voice=%.4f saturated=%d\n", g_ov_duck_gain, g_ov_voice_gain, sat);
         check("T14", sat && g_ov_duck_gain + g_ov_voice_gain > 1.0, "the overlay sum saturates at full scale");
+        reset_globals();
+    }
+
+    /* T31: prompt over music (as T1), the MIXER's first diverted write cannot allocate its conversion buffer:
+     * nothing enters the ring, but the write still counts in the MIXER's reported position */
+    {
+        reset_globals();
+        g_mixer_frames = 480;
+        g_mixer_shim = open_stream(&sd, &mm, 0, 48000);
+        ds = open_stream(&sd, &dm, 1, 44100);
+        direct_write(ds);
+        g_realloc_fail = 1;
+        mixer_write();
+        g_realloc_fail = 0;
+        uint64_t pos = 0;
+        struct bionic_timespec ts;
+        int r = g_mixer_shim->stream.get_presentation_position(&g_mixer_shim->stream, &pos, &ts);
+        printf("T31: owner=%d ring=%u diverted=%d r=%d pos=%llu\n", owner_kind(), g_ov_count,
+               (int)g_mixer_shim->diverted_active, r, (unsigned long long)pos);
+        check("T31", owner_kind() == KIND_DIRECT && g_ov_count == 0 && g_mixer_shim->diverted_active && r == 0 &&
+                     pos == g_mixer_frames,
+              "a diverted write whose buffer cannot be allocated still counts in the position");
+        shim_close_output_stream(&sd.dev, &g_mixer_shim->stream);
+        shim_close_output_stream(&sd.dev, &ds->stream);
         reset_globals();
     }
 #ifdef USB_HIFI_DIAG

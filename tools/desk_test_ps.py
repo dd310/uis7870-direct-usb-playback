@@ -29,13 +29,9 @@ if len(sys.argv) > 1:
     targets = sys.argv[1:]
 else:
     targets = [os.path.join(repo_root, n) for n in ("README.md", "docs/verifying.md", "docs/building.md")]
-    for cand in (
-        os.path.join(repo_root, "CAR_TEST_SHEET.md"),
-        os.path.join(os.path.dirname(repo_root), "CAR_TEST_SHEET.md"),
-    ):
-        if os.path.exists(cand):
-            targets.append(cand)
-            break
+    sheet = os.path.join(repo_root, "local", "CAR_TEST_SHEET.md")
+    if os.path.exists(sheet):
+        targets.append(sheet)
 
 fd, helper = tempfile.mkstemp(prefix="_ps_stdin_check_", suffix=".py")
 try:

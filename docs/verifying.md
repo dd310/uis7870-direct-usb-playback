@@ -24,7 +24,7 @@ should contain `0x2000`, `0x4000` and `0x4000000` (USB accessory, USB device, US
 ## The diagnostic build
 
 `uis7870-usb-direct-hifi-diag.zip` is a separate build for measuring, not for everyday use. It is the same module
-(version `1.0-r9-diag`, description starting "DIAGNOSTIC BUILD:") with the same shim plus two checks, on 32-bit
+(version `1.0-r10-diag`, description starting "DIAGNOSTIC BUILD:") with the same shim plus two checks, on 32-bit
 (`S32_LE`) hardware only, that log to logcat under the tag `usb_hifi_shim`. Both see only the writes of the stream
 that holds the DAC. The normal build contains none of this code and does not depend on it.
 
@@ -67,7 +67,7 @@ Read the late-write lines during plain playback with `adb logcat -d -s usb_hifi_
 
 The shim logs `diagnostic build` once, when the audio HAL first opens the USB module, right after the line `Loaded
 stock USB Audio HAL from ...`. On the test unit it was not in the log right after boot, so do not rely on it: the
-reliable check is the version `1.0-r9-diag` shown in Magisk.
+reliable check is the version `1.0-r10-diag` shown in Magisk.
 
 On any stream a stall of 250 ms or more counts as a pause, not as a late write, so the late-write log does not
 report it (a recording of the analog output covers it). A seek, a short pause or a track change shorter than 250 ms
